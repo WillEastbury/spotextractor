@@ -201,14 +201,12 @@ static char *query_param(const char *query, const char *key)
 }
 
 static const char *RESP_OK =
-"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n"
-"Content-Length: 116\r\n\r\n"
+"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
 "<html><body style='font-family:sans-serif'><h2>spotextractor</h2>"
 "<p>Authorized. You can close this tab.</p></body></html>";
 
 static const char *RESP_ERR =
-"HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n"
-"Content-Length: 96\r\n\r\n"
+"HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
 "<html><body style='font-family:sans-serif'><h2>spotextractor</h2>"
 "<p>Authorization failed.</p></body></html>";
 
@@ -266,21 +264,24 @@ static char *wait_for_code(int port, const char *expect_state)
         }
 
         int ok = 0;
+        int definitive = 0;        /* stop listening after this request? */
         if (got && state && expect_state && !strcmp(state, expect_state) && !err) {
-            code = got; got = NULL; ok = 1;
+            code = got; got = NULL; ok = 1; definitive = 1;
         } else if (err) {
             warnx_("authorization denied: %s", err);
+            definitive = 1;        /* user explicitly denied */
         } else if (got && (!state || !expect_state || strcmp(state, expect_state))) {
             warnx_("state mismatch — possible CSRF; ignoring response");
+            /* keep listening — don't let a bogus hit end the wait */
         }
+        /* requests without code/error (e.g. favicon prefetch) are ignored
+         * and we keep listening for the real redirect. */
 
         const char *r = ok ? RESP_OK : RESP_ERR;
         (void)!write(cli, r, strlen(r));
         close(cli);
         free(err); free(state); free(got);
-        if (ok || code) break;
-        /* otherwise keep listening for a valid hit */
-        break;
+        if (definitive) break;
     }
     close(srv);
     return code;
