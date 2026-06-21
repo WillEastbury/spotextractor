@@ -96,6 +96,17 @@ are refreshed automatically when they expire.
 spotextractor export --output liked-songs.csv
 ```
 
+Add `--serve` to also host the file on a loopback HTTP endpoint for download
+(handy on headless or mobile setups, e.g. Termux):
+
+```
+spotextractor export --output liked-songs.csv --serve [--port 8000]
+```
+
+This prints a `http://127.0.0.1:<port>/liked-songs.csv` URL that serves the file
+as a download (`Content-Disposition: attachment`). It binds to `127.0.0.1`
+only and serves just that one file; press Ctrl-C to stop.
+
 ### Create / upload a playlist
 
 ```

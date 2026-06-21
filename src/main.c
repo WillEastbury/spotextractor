@@ -16,6 +16,7 @@ static const char *USAGE =
 "  spotextractor auth status             Show current auth status\n"
 "  spotextractor auth logout             Forget stored tokens\n"
 "  spotextractor export --output FILE    Export Liked Songs to a CSV file\n"
+"                        [--serve] [--port N]   Also serve it for download\n"
 "  spotextractor playlist create --input FILE --name NAME [--public]\n"
 "                                        [--description D] [--unlike]\n"
 "  spotextractor unlike --input FILE     Remove listed tracks from Liked Songs\n"

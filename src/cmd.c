@@ -3,6 +3,7 @@
 #include "csv.h"
 #include "oauth.h"
 #include "spotify.h"
+#include "serve.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +62,15 @@ int cmd_export(int argc, char **argv)
         return 2;
     }
 
+    int do_serve = opt_flag(argc, argv, "--serve");
+    int serve_port = 8000;
+    const char *port_s = opt_val(argc, argv, "--port", NULL);
+    if (port_s) {
+        int p = atoi(port_s);
+        if (p <= 0 || p > 65535) { warnx_("export: invalid --port %s", port_s); return 2; }
+        serve_port = p;
+    }
+
     char *token = oauth_access_token();
     if (!token) return 1;
 
@@ -90,13 +100,19 @@ int cmd_export(int argc, char **argv)
 
     int w = write_file_mode(out, csv.data, csv.len, 0644);
     sb_free(&csv);
+    track_list_free(&list);
     if (w != 0) {
         warnx_("export: cannot write %s", out);
-        track_list_free(&list);
         return 1;
     }
     printf("Exported %zu liked songs to %s\n", list.n, out);
-    track_list_free(&list);
+
+    if (do_serve) {
+        const char *base = strrchr(out, '/');
+        base = base ? base + 1 : out;
+        if (!base[0]) base = "export.csv";
+        return serve_file(out, base, serve_port);
+    }
     return 0;
 }
 
