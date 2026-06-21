@@ -1,0 +1,14 @@
+# Build output
+/build/
+*.o
+*.d
+spotextractor
+
+# Local credentials / tokens (never commit)
+*.token.json
+token.json
+config
+
+# Editor / OS
+*.swp
+.DS_Store
