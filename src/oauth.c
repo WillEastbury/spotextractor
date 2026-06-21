@@ -154,8 +154,14 @@ static int token_request(const char *form, token_set *t)
         if (!err && v) err = json_obj_string(v, "error");
         if (err) {
             warnx_("token request failed (HTTP %ld): %s", resp.status, err);
+        } else if (resp.body && resp.body[0]) {
+            char snip[241];
+            size_t n = resp.body_len < 240 ? resp.body_len : 240;
+            memcpy(snip, resp.body, n);
+            snip[n] = '\0';
+            warnx_("token request failed (HTTP %ld): %s", resp.status, snip);
         } else {
-            warnx_("token request failed (HTTP %ld)", resp.status);
+            warnx_("token request failed (HTTP %ld, empty body)", resp.status);
         }
         goto done;
     }
@@ -311,6 +317,98 @@ static void open_browser(const char *url)
 }
 
 /* ------------------------------------------------------------------ *
+ * Shared auth helpers + pending-state store (for manual/headless flow)
+ * ------------------------------------------------------------------ */
+
+static char *build_auth_url(const app_config *cfg, const char *challenge,
+                            const char *state)
+{
+    char *e_redirect = url_encode(cfg->redirect_uri);
+    char *e_scope = url_encode(SCOPES);
+    char *e_state = url_encode(state);
+    strbuf url; sb_init(&url);
+    sb_appendf(&url, "%s?client_id=%s&response_type=code&redirect_uri=%s"
+                     "&code_challenge_method=S256&code_challenge=%s"
+                     "&scope=%s&state=%s",
+               AUTH_URL, cfg->client_id, e_redirect, challenge, e_scope, e_state);
+    free(e_redirect); free(e_scope); free(e_state);
+    return sb_detach(&url);
+}
+
+/* Exchange an authorization code for tokens and persist them. */
+static int exchange_code(const char *client_id, const char *redirect_uri,
+                         const char *code, const char *verifier)
+{
+    strbuf form; sb_init(&form);
+    form_add(&form, "grant_type", "authorization_code");
+    form_add(&form, "code", code);
+    form_add(&form, "redirect_uri", redirect_uri);
+    form_add(&form, "client_id", client_id);
+    form_add(&form, "code_verifier", verifier);
+
+    token_set t = {0};
+    t.client_id = xstrdup(client_id);
+    int rc = 1;
+    if (token_request(form.data, &t) == 0 && token_save(&t) == 0) {
+        printf("Authorized successfully. Tokens stored.\n");
+        rc = 0;
+    }
+    sb_free(&form);
+    free(t.client_id); free(t.access_token); free(t.refresh_token); free(t.scope);
+    return rc;
+}
+
+static char *pending_path(void)
+{
+    char *dir = config_dir();
+    char *p = path_join(dir, "pkce_pending.json");
+    free(dir);
+    return p;
+}
+
+static int pending_save(const app_config *cfg, const char *verifier,
+                        const char *state)
+{
+    strbuf sb; sb_init(&sb);
+    sb_append(&sb, "{\n  \"client_id\": ");
+    json_escape(&sb, cfg->client_id);
+    sb_append(&sb, ",\n  \"redirect_uri\": ");
+    json_escape(&sb, cfg->redirect_uri);
+    sb_append(&sb, ",\n  \"verifier\": ");
+    json_escape(&sb, verifier);
+    sb_append(&sb, ",\n  \"state\": ");
+    json_escape(&sb, state);
+    sb_append(&sb, "\n}\n");
+    char *path = pending_path();
+    int rc = write_file_mode(path, sb.data, sb.len, 0600);
+    if (rc != 0) warnx_("cannot write %s: %s", path, strerror(errno));
+    free(path);
+    sb_free(&sb);
+    return rc;
+}
+
+/* Extract an authorization code (and state, if present) from user input
+ * that may be either a full redirect URL or a bare code string. */
+static void parse_redirect_input(const char *input, char **code, char **state)
+{
+    *code = NULL; *state = NULL;
+    const char *q = strchr(input, '?');
+    if (q) {
+        *code = query_param(q + 1, "code");
+        *state = query_param(q + 1, "state");
+    }
+    if (!*code) {
+        /* Treat the whole (trimmed) input as a bare code. */
+        const char *s = input;
+        while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+        size_t n = strlen(s);
+        while (n > 0 && (s[n-1] == ' ' || s[n-1] == '\t' ||
+                         s[n-1] == '\n' || s[n-1] == '\r')) n--;
+        if (n > 0) *code = xstrndup(s, n);
+    }
+}
+
+/* ------------------------------------------------------------------ *
  * Public API
  * ------------------------------------------------------------------ */
 
@@ -334,25 +432,16 @@ int oauth_login(const app_config *cfg)
     char *challenge = pkce_challenge(verifier);
     char *state = random_b64url(24);
 
-    char *e_redirect = url_encode(cfg->redirect_uri);
-    char *e_scope = url_encode(SCOPES);
-    char *e_state = url_encode(state);
-
-    strbuf url; sb_init(&url);
-    sb_appendf(&url, "%s?client_id=%s&response_type=code&redirect_uri=%s"
-                     "&code_challenge_method=S256&code_challenge=%s"
-                     "&scope=%s&state=%s",
-               AUTH_URL, cfg->client_id, e_redirect, challenge, e_scope, e_state);
-    free(e_redirect); free(e_scope); free(e_state);
+    char *url = build_auth_url(cfg, challenge, state);
 
     printf("Open this URL in your browser to authorize spotextractor:\n\n%s\n\n",
-           url.data);
+           url);
     printf("Waiting for the redirect on 127.0.0.1:%d ...\n", port);
     fflush(stdout);
-    open_browser(url.data);
+    open_browser(url);
 
     char *code = wait_for_code(port, state);
-    sb_free(&url);
+    free(url);
 
     int rc = 1;
     if (!code) {
@@ -360,24 +449,75 @@ int oauth_login(const app_config *cfg)
         goto cleanup;
     }
 
-    strbuf form; sb_init(&form);
-    form_add(&form, "grant_type", "authorization_code");
-    form_add(&form, "code", code);
-    form_add(&form, "redirect_uri", cfg->redirect_uri);
-    form_add(&form, "client_id", cfg->client_id);
-    form_add(&form, "code_verifier", verifier);
-
-    token_set t = {0};
-    t.client_id = xstrdup(cfg->client_id);
-    if (token_request(form.data, &t) == 0 && token_save(&t) == 0) {
-        printf("Authorized successfully. Tokens stored.\n");
-        rc = 0;
-    }
-    sb_free(&form);
-    free(t.client_id); free(t.access_token); free(t.refresh_token); free(t.scope);
+    rc = exchange_code(cfg->client_id, cfg->redirect_uri, code, verifier);
 
 cleanup:
     free(code); free(verifier); free(challenge); free(state);
+    return rc;
+}
+
+/* Manual / headless flow: print the URL and stash PKCE state so the user can
+ * complete the exchange later with `auth complete <redirect-url|code>`. */
+int oauth_login_manual(const app_config *cfg)
+{
+    if (!cfg->client_id || !cfg->client_id[0]) {
+        warnx_("no Spotify client id configured.");
+        return 1;
+    }
+    char *verifier = random_b64url(64);
+    char *challenge = pkce_challenge(verifier);
+    char *state = random_b64url(24);
+    char *url = build_auth_url(cfg, challenge, state);
+
+    int rc = pending_save(cfg, verifier, state);
+    if (rc == 0) {
+        printf("Open this URL in your browser and authorize:\n\n%s\n\n", url);
+        printf("After approving you will be redirected to a URL like:\n");
+        printf("  %s?code=...&state=...\n", cfg->redirect_uri);
+        printf("(the page may fail to load — that is fine). Copy that whole URL\n");
+        printf("from your browser's address bar, then run:\n\n");
+        printf("  spotextractor auth complete \"<paste the redirect URL here>\"\n\n");
+    }
+    free(url); free(verifier); free(challenge); free(state);
+    return rc;
+}
+
+/* Complete the manual flow using the pasted redirect URL (or bare code). */
+int oauth_complete(const char *input)
+{
+    char *path = pending_path();
+    char *text = read_file(path, NULL);
+    if (!text) {
+        warnx_("no pending authorization — run: spotextractor auth login --manual");
+        free(path);
+        return 1;
+    }
+    json_value *v = json_parse(text);
+    free(text);
+    if (!v) { warnx_("corrupt pending auth state; re-run login --manual"); free(path); return 1; }
+
+    char *client_id   = xstrdup(json_obj_string(v, "client_id") ? json_obj_string(v, "client_id") : "");
+    char *redirect_uri = xstrdup(json_obj_string(v, "redirect_uri") ? json_obj_string(v, "redirect_uri") : "");
+    char *verifier    = xstrdup(json_obj_string(v, "verifier") ? json_obj_string(v, "verifier") : "");
+    char *exp_state   = xstrdup(json_obj_string(v, "state") ? json_obj_string(v, "state") : "");
+    json_free(v);
+
+    char *code = NULL, *got_state = NULL;
+    parse_redirect_input(input, &code, &got_state);
+
+    int rc = 1;
+    if (!code) {
+        warnx_("could not find an authorization code in the input");
+    } else if (got_state && exp_state[0] && strcmp(got_state, exp_state) != 0) {
+        warnx_("state mismatch — possible CSRF; aborting");
+    } else {
+        rc = exchange_code(client_id, redirect_uri, code, verifier);
+        if (rc == 0) unlink(path);
+    }
+
+    free(code); free(got_state);
+    free(client_id); free(redirect_uri); free(verifier); free(exp_state);
+    free(path);
     return rc;
 }
 

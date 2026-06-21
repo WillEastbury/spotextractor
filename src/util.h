@@ -19,6 +19,7 @@ void *xmalloc(size_t n);
 void *xcalloc(size_t n, size_t sz);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
+char *xstrndup(const char *s, size_t n);
 
 /* ------------------------------------------------------------------ *
  * strbuf — a growable byte buffer (always NUL-terminated).

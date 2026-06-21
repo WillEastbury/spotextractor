@@ -22,16 +22,20 @@ static char *make_temp(int *fd_out)
     return tpl;
 }
 
-/* curl config files trim leading whitespace after '=' and read the value
- * verbatim to end of line when unquoted — so no escaping is needed as long
- * as the value has no newline. Header/url/token values never contain
- * newlines, so the unquoted form is injection-safe. */
+/* Write a `key = "value"` line to a curl config file. Values MUST be quoted:
+ * curl mis-parses unquoted values that contain a colon (e.g. it silently
+ * drops a `Content-Type: ...` header). Inside quotes curl processes \\ and \"
+ * escapes, so those two characters are escaped here. URL/header/token values
+ * never contain newlines, so this is injection-safe. */
 static void cfg_line(strbuf *sb, const char *key, const char *val)
 {
     sb_append(sb, key);
-    sb_append(sb, " = ");
-    sb_append(sb, val);
-    sb_putc(sb, '\n');
+    sb_append(sb, " = \"");
+    for (const char *p = val; *p; p++) {
+        if (*p == '"' || *p == '\\') sb_putc(sb, '\\');
+        sb_putc(sb, *p);
+    }
+    sb_append(sb, "\"\n");
 }
 
 int http_do(const http_request *req, http_response *resp)
