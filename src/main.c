@@ -4,6 +4,7 @@
 #include "util.h"
 #include "config.h"
 #include "oauth.h"
+#include "cmd.h"
 
 static const char *USAGE =
 "spotextractor — manage your Spotify Liked Songs (pure C, curl for TLS)\n"
@@ -44,6 +45,13 @@ int main(int argc, char **argv)
         warnx_("unknown auth subcommand '%s' (use login|status|logout)", sub);
         return 2;
     }
+
+    if (!strcmp(argv[1], "export"))
+        return cmd_export(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "playlist"))
+        return cmd_playlist(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "unlike"))
+        return cmd_unlike(argc - 2, argv + 2);
 
     warnx_("command '%s' is not implemented yet", argv[1]);
     return 2;

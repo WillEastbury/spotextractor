@@ -54,20 +54,7 @@ static char *token_path(void)
 
 static void json_escape(strbuf *sb, const char *s)
 {
-    sb_putc(sb, '"');
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        switch (*p) {
-            case '"':  sb_append(sb, "\\\""); break;
-            case '\\': sb_append(sb, "\\\\"); break;
-            case '\n': sb_append(sb, "\\n");  break;
-            case '\r': sb_append(sb, "\\r");  break;
-            case '\t': sb_append(sb, "\\t");  break;
-            default:
-                if (*p < 0x20) sb_appendf(sb, "\\u%04x", *p);
-                else sb_putc(sb, (char)*p);
-        }
-    }
-    sb_putc(sb, '"');
+    sb_append_json_string(sb, s);
 }
 
 static int token_save(const token_set *t)

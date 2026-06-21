@@ -6,52 +6,91 @@ A command-line tool for managing your Spotify **Liked Songs** library.
 playlists from a file, and clean up your library by removing tracks from
 Liked Songs once they have been moved into a playlist.
 
+Written in **pure C with no library dependencies**. HTTPS/TLS is delegated to
+the `curl` binary at runtime — the C code never speaks TLS itself, so there is
+no bundled crypto stack to audit or keep patched.
+
 ## Features
 
-- **Export liked songs** — pull all of your Spotify Liked Songs to a file with
-  the following fields per track:
-  - Track
-  - Artist
-  - Album
-  - Time (track duration)
-  - Genre
-  - Year
+- **Export liked songs** — pull all of your Spotify Liked Songs to a CSV file
+  with one row per track:
+  - Track, Artist, Album, Time (mm:ss), Genre, Year, and the Spotify URI.
 - **Create & upload a playlist** — take a file of tracks and create a new
-  playlist (or upload to an existing one) on your Spotify account.
+  playlist on your account, adding every track.
 - **Unlike tracks** — remove the playlisted or selected tracks from your
   Liked Songs, so your library stays tidy after organising tracks into
-  playlists.
+  playlists. Available as a standalone command or as `--unlike` on
+  `playlist create`.
 
 ## Requirements
 
-- A Spotify account.
-- A registered Spotify application (Client ID / Client Secret) with a redirect
-  URI configured, used for OAuth authentication.
+- A C11 compiler (`gcc` or `clang`) and `make`.
+- The `curl` binary on `PATH` (used for all HTTPS requests).
+- A Spotify account and a registered Spotify application (for a Client ID).
 
-## Installation
+## Build
 
-> Installation instructions will be added once the toolchain is finalised.
+```
+make
+```
 
-## Authentication
+This produces the `spotextractor` binary in the project root. Run `make clean`
+to remove build artifacts.
 
-`spotextractor` authenticates against the Spotify Web API using OAuth. You will
-need to provide your application credentials (Client ID, Client Secret, and
-redirect URI) via environment variables or a configuration file.
+## Spotify application setup
 
-The following Spotify scopes are required:
+`spotextractor` authenticates using the **Authorization Code flow with PKCE**,
+so it needs a Client ID but **no client secret** (nothing secret is stored on
+disk except your OAuth tokens).
+
+1. Go to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
+   and create an app.
+2. Copy the **Client ID**.
+3. Add a **Redirect URI** of `http://127.0.0.1:8888/callback` (must match
+   exactly; Spotify requires the loopback IP `127.0.0.1`, not `localhost`).
+
+The OAuth scopes requested are:
 
 - `user-library-read` — read your Liked Songs.
 - `user-library-modify` — remove tracks from your Liked Songs.
-- `playlist-modify-private` / `playlist-modify-public` — create and upload
+- `playlist-modify-private` / `playlist-modify-public` — create and fill
   playlists.
+
+## Configuration
+
+Provide your Client ID (and optionally a custom redirect URI) via environment
+variables:
+
+```
+export SPOTEXTRACTOR_CLIENT_ID=your_client_id
+export SPOTEXTRACTOR_REDIRECT_URI=http://127.0.0.1:8888/callback   # optional
+```
+
+…or via a config file at `~/.config/spotextractor/config`:
+
+```
+client_id = your_client_id
+redirect_uri = http://127.0.0.1:8888/callback
+```
+
+(`$XDG_CONFIG_HOME` is honoured if set.)
+
+## Authentication
+
+```
+spotextractor auth login     # opens the consent URL, captures the redirect
+spotextractor auth status    # show login state and token expiry
+spotextractor auth logout    # forget stored tokens
+```
+
+`auth login` prints an authorization URL (and tries to open your browser),
+then starts a tiny local server on `127.0.0.1` to capture the redirect. Tokens
+are stored at `~/.config/spotextractor/token.json` with `0600` permissions and
+are refreshed automatically when they expire.
 
 ## Usage
 
-> Command reference will be expanded as the CLI is implemented.
-
 ### Export liked songs
-
-Export all liked songs to a file:
 
 ```
 spotextractor export --output liked-songs.csv
@@ -59,27 +98,47 @@ spotextractor export --output liked-songs.csv
 
 ### Create / upload a playlist
 
-Create a playlist from a file of tracks:
+```
+spotextractor playlist create --input liked-songs.csv --name "My Playlist" \
+    [--public] [--description "Songs I exported"] [--unlike]
+```
 
-```
-spotextractor playlist create --input liked-songs.csv --name "My Playlist"
-```
+- `--public` makes the playlist public (default: private).
+- `--unlike` also removes the added tracks from your Liked Songs afterwards.
 
 ### Unlike tracks
-
-Remove the tracks listed in a file (or an uploaded playlist) from your
-Liked Songs:
 
 ```
 spotextractor unlike --input liked-songs.csv
 ```
 
+Removes every track listed in the file from your Liked Songs. Edit/trim the
+exported CSV first to unlike only a selection.
+
 ## File format
 
-Exported and imported files contain one track per row with the columns:
+A CSV with a header row:
 
-| Track | Artist | Album | Time | Genre | Year |
-|-------|--------|-------|------|-------|------|
+| Track | Artist | Album | Time | Genre | Year | URI |
+|-------|--------|-------|------|-------|------|-----|
+
+- The **URI** column (`spotify:track:...`) is written on export and used for
+  exact, fast matching on import.
+- For hand-authored files without a URI, `spotextractor` falls back to
+  searching Spotify by track name + artist.
+- Column order is flexible when a header row is present; a header-less file is
+  assumed to follow the export column order above.
+
+## Security notes
+
+- TLS is handled entirely by `curl`; no cryptographic transport is implemented
+  in this codebase.
+- The access token and request headers are passed to `curl` via a `0600`
+  temporary config file (`curl -K`), never on the command line, so they do not
+  appear in the process list.
+- Auth uses PKCE (S256) with a CSRF `state` check on the redirect; no client
+  secret is required or stored.
+- Token storage is restricted to the owner (`0600`).
 
 ## License
 

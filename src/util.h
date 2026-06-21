@@ -40,6 +40,9 @@ void  sb_appendf(strbuf *sb, const char *fmt, ...);
 /* Detach the buffer: returns malloc'd string, resets sb to empty. */
 char *sb_detach(strbuf *sb);
 
+/* Append `s` as a quoted, escaped JSON string (including the quotes). */
+void sb_append_json_string(strbuf *sb, const char *s);
+
 /* ------------------------------------------------------------------ *
  * File helpers
  * ------------------------------------------------------------------ */
